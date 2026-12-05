@@ -51,6 +51,7 @@ public final class BondPricer {
     /**
      * Newton's method safeguarded by bisection. Price is strictly decreasing in yield, so the root is unique;
      * the bracket [lo, hi] always contains it, and any Newton step leaving the bracket is replaced by its midpoint.
+     * Each iteration evaluates price and slope together (one pow per cash flow).
      */
     static double solveYield(CashFlowModel model, double target) {
         double lo = MIN_YIELD;
@@ -69,7 +70,8 @@ public final class BondPricer {
         double y = Math.min(Math.max(0.05, lo + 1e-6), hi);
         double tolerance = 1e-12 * Math.max(1.0, target);
         for (int i = 0; i < MAX_ITERATIONS; i++) {
-            double gap = model.dirtyPrice(y) - target;
+            CashFlowModel.PriceAndSlope ps = model.priceAndSlope(y);
+            double gap = ps.price() - target;
             if (Math.abs(gap) <= tolerance) {
                 return y;
             }
@@ -78,7 +80,7 @@ public final class BondPricer {
             } else {
                 hi = y;
             }
-            double next = y - gap / model.dirtyPriceDerivative(y);
+            double next = y - gap / ps.slope();
             if (!(next > lo && next < hi)) {
                 next = 0.5 * (lo + hi);
             }

@@ -126,6 +126,27 @@ public final class CashFlowModel {
         return -sum / perYear;
     }
 
+    /** Dirty price and its slope dP/dy, returned together by {@link #priceAndSlope(double)}. */
+    record PriceAndSlope(double price, double slope) {
+    }
+
+    /**
+     * Price and dP/dy in a single pass with one StrictMath.pow per cash flow. Each term of the
+     * derivative is the price term times tau / (perYear * base), so the second pow that
+     * dirtyPriceDerivative performs is not needed. Used by the yield solver.
+     */
+    PriceAndSlope priceAndSlope(double y) {
+        double base = base(y);
+        double sum = 0;
+        double weighted = 0;
+        for (int i = 0; i < amounts.length; i++) {
+            double pv = amounts[i] * StrictMath.pow(base, -tau[i]);
+            sum += pv;
+            weighted += tau[i] * pv;
+        }
+        return new PriceAndSlope(sum, -weighted / (perYear * base));
+    }
+
     /** Macaulay duration in years. */
     public double macaulayDuration(double y) {
         double base = base(y);
