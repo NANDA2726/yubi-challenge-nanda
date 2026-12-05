@@ -1,18 +1,22 @@
 package com.nanda.bond.pricing;
 
 import com.nanda.bond.daycount.DayCountConvention;
-import com.nanda.bond.schedule.CouponPeriod;
 import com.nanda.bond.schedule.ScheduleGenerator;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
 
 /**
  * Immutable snapshot of a bond's outstanding cash flows as seen from one settlement date.
- * Cash-flow amounts and accrued interest are exact BigDecimal values (per 100 nominal);
- * discounting uses StrictMath.pow, which is bit-for-bit reproducible on every JVM and platform.
+ * Cash-flow amounts and accrued interest are computed exactly (BigDecimal, per 100 nominal).
+ * Outstanding cash flows sit at consecutive times tau0, tau0 + 1, tau0 + 2, ... (in coupon periods), so
+ * discounting needs a single StrictMath.pow call (bit-for-bit reproducible on every JVM and platform);
+ * every further discount factor is the previous one times 1/(1 + y/f), a plain IEEE multiplication.
+ * With at most a few hundred cash flows the accumulated relative error stays below 1e-13, several
+ * thousand times smaller than the 8-decimal rounding of every published price.
  */
 public final class CashFlowModel {
 
@@ -20,13 +24,13 @@ public final class CashFlowModel {
     static final int MONEY_SCALE = 8;
 
     private final double[] amounts;
-    private final double[] tau;
+    private final double tau0;
     private final BigDecimal accrued;
     private final int perYear;
 
-    private CashFlowModel(double[] amounts, double[] tau, BigDecimal accrued, int perYear) {
+    private CashFlowModel(double[] amounts, double tau0, BigDecimal accrued, int perYear) {
         this.amounts = amounts;
-        this.tau = tau;
+        this.tau0 = tau0;
         this.accrued = accrued;
         this.perYear = perYear;
     }
@@ -40,58 +44,46 @@ public final class CashFlowModel {
                     + bond.issue() + " and before maturity " + bond.maturity());
         }
 
-        List<CouponPeriod> periods = ScheduleGenerator.generate(bond.issue(), bond.maturity(),
-                bond.frequency(), bond.businessDay(), bond.calendar());
-        int n = periods.size();
+        // Pricing discounts at accrual dates, so payment-date adjustment is not needed here.
+        List<LocalDate> dates = ScheduleGenerator.accrualDates(bond.issue(), bond.maturity(), bond.frequency());
+        int n = dates.size() - 1;
         int perYear = bond.frequency().perYear();
         DayCountConvention dc = bond.dayCount();
-        LocalDate notionalFirstStart = bond.maturity().minusMonths((long) n * bond.frequency().months());
 
         int cur = 0;
-        while (!periods.get(cur).accrualEnd().isAfter(settlement)) {
+        while (!dates.get(cur + 1).isAfter(settlement)) {
             cur++;
         }
+        LocalDate start = dates.get(cur);
+        LocalDate end = dates.get(cur + 1);
 
         BigDecimal regularCoupon = HUNDRED.multiply(bond.couponRate())
                 .divide(BigDecimal.valueOf(perYear), 16, RoundingMode.HALF_EVEN);
 
-        int m = n - cur;
-        double[] amounts = new double[m];
-        double[] tau = new double[m];
-        BigDecimal accrued = BigDecimal.ZERO;
-        double tau0 = 0;
-
-        for (int j = 0; j < m; j++) {
-            int idx = cur + j;
-            CouponPeriod p = periods.get(idx);
-            BigDecimal r = regularFraction(p, idx, notionalFirstStart, dc);
-            BigDecimal coupon = regularCoupon.multiply(r);
-            double amount = coupon.doubleValue();
-            if (idx == n - 1) {
-                amount += 100.0;
+        // Only the very first period of the bond can be a short stub; every later period is regular.
+        BigDecimal r = BigDecimal.ONE;
+        if (cur == 0) {
+            LocalDate notionalFirstStart = bond.maturity().minusMonths((long) n * bond.frequency().months());
+            if (!start.equals(notionalFirstStart)) {
+                r = dc.yearFraction(start, end)
+                        .divide(dc.yearFraction(notionalFirstStart, end), 16, RoundingMode.HALF_EVEN);
             }
-            amounts[j] = amount;
-
-            if (j == 0) {
-                BigDecimal a = dc.yearFraction(p.accrualStart(), settlement)
-                        .divide(dc.yearFraction(p.accrualStart(), p.accrualEnd()), 16, RoundingMode.HALF_EVEN);
-                accrued = coupon.multiply(a).setScale(MONEY_SCALE, RoundingMode.HALF_EVEN);
-                tau0 = BigDecimal.ONE.subtract(a).multiply(r).doubleValue();
-            }
-            tau[j] = tau0 + j;
         }
-        return new CashFlowModel(amounts, tau, accrued, perYear);
-    }
+        BigDecimal currentCoupon = regularCoupon.multiply(r);
+        // Under 30/360 and 30E/360, e.g. 30 Jan to 31 Jan counts as zero days. A period of zero length
+        // accrues nothing and (as a stub, r = 0) pays no coupon, so there is nothing to divide by.
+        BigDecimal periodLength = dc.yearFraction(start, end);
+        BigDecimal elapsed = periodLength.signum() == 0
+                ? BigDecimal.ZERO
+                : dc.yearFraction(start, settlement).divide(periodLength, 16, RoundingMode.HALF_EVEN);
+        BigDecimal accrued = currentCoupon.multiply(elapsed).setScale(MONEY_SCALE, RoundingMode.HALF_EVEN);
+        double tau0 = BigDecimal.ONE.subtract(elapsed).multiply(r).doubleValue();
 
-    /** 1 for a regular period; for a short first stub, its length as a fraction of a regular period. */
-    private static BigDecimal regularFraction(CouponPeriod p, int index, LocalDate notionalFirstStart,
-                                              DayCountConvention dc) {
-        if (index > 0 || p.accrualStart().equals(notionalFirstStart)) {
-            return BigDecimal.ONE;
-        }
-        BigDecimal stub = dc.yearFraction(p.accrualStart(), p.accrualEnd());
-        BigDecimal full = dc.yearFraction(notionalFirstStart, p.accrualEnd());
-        return stub.divide(full, 16, RoundingMode.HALF_EVEN);
+        double[] amounts = new double[n - cur];
+        Arrays.fill(amounts, regularCoupon.doubleValue());
+        amounts[0] = currentCoupon.doubleValue();
+        amounts[amounts.length - 1] += 100.0;
+        return new CashFlowModel(amounts, tau0, accrued, perYear);
     }
 
     public BigDecimal accruedInterest() {
@@ -106,56 +98,64 @@ public final class CashFlowModel {
         return amounts.length;
     }
 
+    /** Amount of the i-th outstanding cash flow per 100 nominal (the last one includes the redemption). */
+    public double cashFlowAmount(int i) {
+        return amounts[i];
+    }
+
+    /** Time of the i-th outstanding cash flow from settlement, in coupon periods. */
+    public double periodsFromSettlement(int i) {
+        if (i < 0 || i >= amounts.length) {
+            throw new IndexOutOfBoundsException("cash flow " + i + " of " + amounts.length);
+        }
+        return tau0 + i;
+    }
+
     /** Dirty price per 100 at periodically compounded yield y (decimal). Requires 1 + y/perYear > 0. */
     public double dirtyPrice(double y) {
         double base = base(y);
+        double v = 1.0 / base;
+        double discount = StrictMath.pow(base, -tau0);
         double sum = 0;
-        for (int i = 0; i < amounts.length; i++) {
-            sum += amounts[i] * StrictMath.pow(base, -tau[i]);
+        for (double amount : amounts) {
+            sum += amount * discount;
+            discount *= v;
         }
         return sum;
     }
 
-    /** dP/dy. Always negative for positive cash flows. */
-    public double dirtyPriceDerivative(double y) {
-        double base = base(y);
-        double sum = 0;
-        for (int i = 0; i < amounts.length; i++) {
-            sum += amounts[i] * tau[i] * StrictMath.pow(base, -tau[i] - 1.0);
-        }
-        return -sum / perYear;
-    }
-
-    /** Dirty price and its slope dP/dy, returned together by {@link #priceAndSlope(double)}. */
-    record PriceAndSlope(double price, double slope) {
-    }
-
     /**
-     * Price and dP/dy in a single pass with one StrictMath.pow per cash flow. Each term of the
-     * derivative is the price term times tau / (perYear * base), so the second pow that
-     * dirtyPriceDerivative performs is not needed. Used by the yield solver.
+     * Dirty price, and its derivative dP/dy stored in derivativeOut[0], in one pass: both share every discount
+     * factor. The derivative is always negative for positive cash flows.
      */
-    PriceAndSlope priceAndSlope(double y) {
+    public double priceAndDerivative(double y, double[] derivativeOut) {
         double base = base(y);
+        double v = 1.0 / base;
+        double discount = StrictMath.pow(base, -tau0);
         double sum = 0;
         double weighted = 0;
         for (int i = 0; i < amounts.length; i++) {
-            double pv = amounts[i] * StrictMath.pow(base, -tau[i]);
+            double pv = amounts[i] * discount;
             sum += pv;
-            weighted += tau[i] * pv;
+            weighted += pv * (tau0 + i);
+            discount *= v;
         }
-        return new PriceAndSlope(sum, -weighted / (perYear * base));
+        derivativeOut[0] = -weighted / (perYear * base);
+        return sum;
     }
 
     /** Macaulay duration in years. */
     public double macaulayDuration(double y) {
         double base = base(y);
+        double v = 1.0 / base;
+        double discount = StrictMath.pow(base, -tau0);
         double weighted = 0;
         double total = 0;
         for (int i = 0; i < amounts.length; i++) {
-            double pv = amounts[i] * StrictMath.pow(base, -tau[i]);
-            weighted += (tau[i] / perYear) * pv;
+            double pv = amounts[i] * discount;
+            weighted += ((tau0 + i) / perYear) * pv;
             total += pv;
+            discount *= v;
         }
         return weighted / total;
     }
@@ -163,13 +163,18 @@ public final class CashFlowModel {
     /** Convexity in years squared. */
     public double convexity(double y) {
         double base = base(y);
+        double v = 1.0 / base;
+        double discount = StrictMath.pow(base, -tau0);
         double sum = 0;
         double total = 0;
         for (int i = 0; i < amounts.length; i++) {
-            sum += amounts[i] * tau[i] * (tau[i] + 1.0) * StrictMath.pow(base, -tau[i] - 2.0);
-            total += amounts[i] * StrictMath.pow(base, -tau[i]);
+            double pv = amounts[i] * discount;
+            double tau = tau0 + i;
+            sum += pv * tau * (tau + 1.0);
+            total += pv;
+            discount *= v;
         }
-        return sum / ((double) perYear * perYear) / total;
+        return sum * v * v / ((double) perYear * perYear) / total;
     }
 
     private double base(double y) {
