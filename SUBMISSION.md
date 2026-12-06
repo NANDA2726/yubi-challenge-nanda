@@ -1,8 +1,12 @@
 Submission Header: Problem 1 – High-Precision Bond Pricing Engine
+
 Candidate Name: Nanda K
+
 Institution & Roll Identifier: VIT Bhopal University | 23BAI11009
+
 GitHub Repository Link: https://github.com/NANDA2726/yubi-challenge-nanda
-Target Commit Hash: 29ca7c7
+
+Target Commit Hash: 29ca7c7 (final code commit; the docs-only commit after it is the SHA sent to the coordinator in the Submission link)
 
 ## 1. Problem Definition
 Price fixed-rate and zero-coupon bullet bonds deterministically and fast: from a term sheet, settlement date and yield return clean, accrued and dirty price and risk; invert price to yield, with exact term-sheet conventions. Not implemented: yield-curve discounting, price elasticity of demand, floating, amortizing and callable bonds.
@@ -35,7 +39,7 @@ Formulation: dirty price P(y) = sum of CFj / (1 + y/f)^tj with tj = t0 + j coupo
 - Yield round trip within 1e-8 on 3,000 random bonds.
 - 4,000 parallel calls give one identical result; parallel batch equals sequential, in order.
 
-
+  Edge cases: stubs, leap years, month ends, ACT/ACT across years, holiday rolls, zero-coupon, negative yield, malformed JSON (400), wrong method (405), isolated bad batch items, 6,000 random month-end bonds.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 Environment: Intel i7-10510U (8 threads), Windows host, Docker Linux container, OpenJDK 21.0.13.1. Workload: 2,000 random bonds (fixed seed), 50,000 warm-up and 100,000 timed single-thread calls. p50 in µs; baseline = original code, 2 runs; after = 5 runs, median (range).
@@ -52,8 +56,9 @@ Every after-run beats every baseline run, but only 2 baseline runs exist (best e
 
 At 10× load, model building is still about 93% of a call (3.0 versus 0.2 µs prebuilt). Remedy: cache accrual dates and models keyed by terms (needs calendars with value identity). Batch uses the shared fork-join pool; use a bounded executor and asynchronous jobs with back-pressure. The stateless service scales out.
 
-## 8. AI Assistance Audit Log (Mandatory)
+## 8. AI Assistance Audit Log 
 Tools: Claude (two chat sessions) for design, code, tests;
+
 AI flaws found and fixed:
 - AI-written accrued-interest code divided by the first period's day-count length. Under 30/360, 30 Jan to 31 Jan is 0 days, so such a stub crashed (HTTP 500; whole batch failed). An equivalence harness found it (2 of 200,000 cases); zero-length periods now accrue nothing, with regression tests.
 - The solver accepted yields near −199%; added a −99% floor.
