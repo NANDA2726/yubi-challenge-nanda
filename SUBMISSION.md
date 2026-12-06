@@ -6,7 +6,7 @@ Institution & Roll Identifier: VIT Bhopal University | 23BAI11009
 
 GitHub Repository Link: https://github.com/NANDA2726/yubi-challenge-nanda
 
-Target Commit Hash: 29ca7c7 (final code commit; the docs-only commit after it is the SHA sent to the coordinator in the Submission link)
+Target Commit Hash: 8990eb9 (full 8990eb90e4f6dd231726910c423551d7aed9258f). The final commit sent to the coordinator differs from it only in this line.
 
 ## 1. Problem Definition
 Price fixed-rate and zero-coupon bullet bonds deterministically and fast: from a term sheet, settlement date and yield return clean, accrued and dirty price and risk; invert price to yield, with exact term-sheet conventions. Not implemented: yield-curve discounting, price elasticity of demand, floating, amortizing and callable bonds.
